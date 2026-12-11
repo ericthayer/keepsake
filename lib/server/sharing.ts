@@ -1,9 +1,9 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { requireRole, type LockerAccess } from "./access";
+import { cleanName, requireRole, type LockerAccess } from "./access";
 import { LockerError, type LockerStore } from "./locker-store";
 
 export type MemberRole = "editor" | "viewer";
-export type MemberView = { user_id: string; role: MemberRole; created_at: string };
+export type MemberView = { user_id: string; role: MemberRole; created_at: string; email: string | null; name: string | null };
 export type InviteView = { id: string; email: string; role: MemberRole; created_at: string; expires_at: string };
 
 const INVITE_DAYS = 7, SHARE_LIMIT = 20;
@@ -29,7 +29,7 @@ export async function createInvite(store: LockerStore, access: LockerAccess, ema
 export async function listSharing(store: LockerStore, access: LockerAccess, now = new Date()) {
   requireRole(access, "owner");
   const [members, invites] = await Promise.all([
-    store.db.query<MemberView>("SELECT user_id, role, created_at FROM locker_members WHERE locker_id = $1 ORDER BY created_at", [access.lockerId]),
+    store.db.query<MemberView>("SELECT user_id, role, created_at, email, display_name AS name FROM locker_members WHERE locker_id = $1 ORDER BY created_at", [access.lockerId]),
     store.db.query<InviteView>("SELECT id, email, role, created_at, expires_at FROM locker_invites WHERE locker_id = $1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > $2 ORDER BY created_at", [access.lockerId, now.toISOString()]),
   ]);
   return { members: members.rows, invites: invites.rows };
@@ -51,7 +51,7 @@ export async function removeMember(store: LockerStore, access: LockerAccess, use
 type InviteRow = { id: string; locker_id: string; email: string; role: MemberRole; expires_at: string; accepted_at: string | null; accepted_by: string | null; revoked_at: string | null };
 
 /** Accepting requires a signed-in user whose Identity email matches the invite, so a forwarded link is useless. */
-export async function acceptInvite(store: LockerStore, user: { id: string; email?: string }, token: string, now = new Date()) {
+export async function acceptInvite(store: LockerStore, user: { id: string; email?: string; name?: string }, token: string, now = new Date()) {
   const missing = new LockerError("This invite is not valid for your account.", 404, "NOT_FOUND");
   const { rows: [found] } = await store.db.query<InviteRow>("SELECT locker_id FROM locker_invites WHERE token_hash = $1", [hash(token)]);
   if (!found) throw missing;
@@ -65,7 +65,8 @@ export async function acceptInvite(store: LockerStore, user: { id: string; email
     if (invite.expires_at <= now.toISOString()) throw new LockerError("This invite expired. Ask the owner for a new one.", 410, "INVITE_EXPIRED");
     if (invite.locker_id === user.id) throw new LockerError("You already own this locker.", 400, "OWN_LOCKER");
     const iso = now.toISOString();
-    await client.query("INSERT INTO locker_members (locker_id, user_id, role, invited_by, created_at) SELECT locker_id, $2, role, invited_by, $3 FROM locker_invites WHERE id = $1 ON CONFLICT (locker_id, user_id) DO UPDATE SET role = EXCLUDED.role", [invite.id, user.id, iso]);
+    // The invite email already matches the Identity email (normalized), so it is the member's email.
+    await client.query("INSERT INTO locker_members (locker_id, user_id, role, invited_by, created_at, email, display_name) SELECT locker_id, $2, role, invited_by, $3, email, $4 FROM locker_invites WHERE id = $1 ON CONFLICT (locker_id, user_id) DO UPDATE SET role = EXCLUDED.role, email = EXCLUDED.email, display_name = EXCLUDED.display_name", [invite.id, user.id, iso, cleanName(user.name)]);
     await client.query("UPDATE locker_invites SET accepted_at = $1, accepted_by = $2 WHERE id = $3", [iso, user.id, invite.id]);
     return { lockerId: invite.locker_id, role: invite.role, alreadyAccepted: false };
   });
