@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 import { acceptInvite, getSettings, login, oauthLogin, requestPasswordRecovery, signup, updateUser, type AuthProvider, type Settings } from "@netlify/identity";
 import { completeAuthCallback } from "../../lib/auth-client";
+import { afterSignInPath } from "../../lib/invites";
 import { BrandMark } from "./ui";
 
 type Mode = "login" | "signup" | "recovery" | "reset" | "invite";
@@ -19,7 +20,7 @@ export function SignInForm() {
       if (!active) return;
       if (result?.type === "invite" && result.token) { setInvite(result.token); setMode("invite"); }
       else if (result?.type === "recovery") setMode("reset");
-      else if (result?.user) { window.location.replace("/"); return; }
+      else if (result?.user) { window.location.replace(afterSignInPath()); return; }
       const settings = await getSettings();
       if (active) setSettings(settings);
     }
@@ -36,7 +37,7 @@ export function SignInForm() {
         await signup(email, password);
         if (!settings?.autoconfirm) { setMessage("Check your email to confirm your account, then sign in."); setPassword(""); setMode("login"); return; }
       } else await login(email, password);
-      window.location.replace("/");
+      window.location.replace(afterSignInPath());
     } catch (error) { setError(error instanceof Error ? error.message : "Unable to sign in. Please try again."); }
     finally { setBusy(false); }
   }

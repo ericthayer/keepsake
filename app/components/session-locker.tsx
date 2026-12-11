@@ -4,6 +4,7 @@ import { hydrateSession } from "@netlify/identity";
 import { completeAuthCallback } from "../../lib/auth-client";
 import { LockerApp } from "./locker-app";
 import { LockerSwitcher } from "./locker-switcher";
+import { InviteBanner } from "./invite-banner";
 import { firstName } from "../../lib/account";
 import { chooseLocker, fetchLockers, leaveLocker, lockerName, readLastLocker, rememberLocker, type LockerEntry } from "../../lib/locker-roles";
 
@@ -36,6 +37,12 @@ export function SessionLocker(): ReactElement {
   }, []);
   const current = lockers.find(entry => entry.id === activeId);
   function select(lockerId: string): void { rememberLocker(lockerId); setActiveId(lockerId); }
+  /** After accepting an invite from the banner, refresh the list and open that locker. */
+  async function openAcceptedLocker(lockerId: string): Promise<void> {
+    const list = await fetchLockers().catch(() => null);
+    if (list) setLockers(list);
+    select(lockerId);
+  }
   async function leave(): Promise<void> {
     if (!current || current.role === "owner") return;
     await leaveLocker(current.id, owner.id);
@@ -48,5 +55,6 @@ export function SessionLocker(): ReactElement {
     access={current ? { id: current.id, role: current.role, name: lockerName(current) } : undefined}
     switcher={current ? <LockerSwitcher lockers={lockers} activeId={current.id} onSelect={select} /> : null}
     onLeave={current && current.role !== "owner" ? leave : undefined}
+    banner={owner.id === "initial" ? null : <InviteBanner onAccepted={openAcceptedLocker} />}
     onProfileSaved={profile => setOwner(previous => ({ ...previous, name: firstName(profile.fullName) }))} />;
 }

@@ -3,7 +3,7 @@ import { lockerSchema } from "../locker";
 import { AgentService } from "./agent-service";
 import { authorize, listLockers, recordOwnerName } from "./access";
 import { createAgentKey, listAgentKeys, revokeAgentKey } from "./api-keys";
-import { acceptInvite, createInvite, listSharing, removeMember, revokeInvite } from "./sharing";
+import { acceptInvite, acceptPendingInvite, createInvite, listPendingInvites, listSharing, removeMember, revokeInvite } from "./sharing";
 import { LockerError, type LockerStore } from "./locker-store";
 import { HttpError, jsonResponse, logServerError, readJson, sameOrigin } from "./http";
 import { handleHealth } from "./health";
@@ -41,7 +41,7 @@ export async function handleApi(request: Request, user: Owner | null, getStore: 
         const input = z.object({ email: z.string().trim().email().max(200), role: z.enum(["editor", "viewer"]) }).strict().parse(await readJson(request, 2000));
         if (input.email.toLowerCase() === user.email?.trim().toLowerCase()) return jsonResponse({ error: "You already own this locker.", code: "OWN_LOCKER" }, 400);
         const invite = await createInvite(store, access, input.email, input.role);
-        return jsonResponse({ ...invite, acceptUrl: new URL(`/?invite=${encodeURIComponent(invite.token)}`, url.origin).href }, 201);
+        return jsonResponse({ ...invite, acceptUrl: new URL(`/invite#${invite.token}`, url.origin).href }, 201);
       }
       if (request.method === "DELETE") {
         const input = z.union([z.object({ inviteId: z.string().uuid() }).strict(), z.object({ userId: lockerIdSchema }).strict()]).parse(await readJson(request, 2000));
@@ -52,6 +52,11 @@ export async function handleApi(request: Request, user: Owner | null, getStore: 
     if (path === "/api/locker-invites/accept" && request.method === "POST") {
       const input = z.object({ token: z.string().regex(/^ksi_[A-Za-z0-9_-]{43}$/, "Invalid invite.") }).strict().parse(await readJson(request, 2000));
       return jsonResponse(await acceptInvite(store, user, input.token));
+    }
+    if (path === "/api/locker-invites/pending" && request.method === "GET") return jsonResponse({ invites: await listPendingInvites(store, user) });
+    if (path === "/api/locker-invites/accept-pending" && request.method === "POST") {
+      const input = z.object({ inviteId: z.string().uuid() }).strict().parse(await readJson(request, 2000));
+      return jsonResponse(await acceptPendingInvite(store, user, input.inviteId));
     }
     if (path === "/api/agent" && request.method === "POST") {
       const input = z.object({ name: z.string().min(1).max(128), arguments: z.unknown() }).strict().parse(await readJson(request, 64000));
