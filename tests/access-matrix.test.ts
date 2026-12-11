@@ -102,7 +102,18 @@ async function reset(f: Fixture): Promise<Seed> {
   return { version: saved.body.version as number, ownerKeyId: key.body.id as string, pendingInviteId: pending.body.id as string };
 }
 
+function idAndRole(lockers: unknown): { id: string; role: string }[] {
+  return (lockers as { id: string; role: string }[]).map(({ id, role }) => ({ id, role }));
+}
+
 const MATRIX: Record<RouteKey, Row> = {
+  // Public by design (K-07): no session, no data, never touches a locker. The anonymous fixture here has no
+  // database on purpose (it proves other routes refuse before touching one), so health answers 503 with
+  // {ok:false} and nothing else. The anonymous 200 path is covered in tests/netlify.test.ts.
+  "GET /api/health": {
+    expect: { owner: 200, editor: 200, viewer: 200, removed: 200, stranger: 200, anonymous: 503 },
+    check: (_ctx, result) => { assert.deepEqual(result.body, { ok: result.status === 200 }); },
+  },
   "GET /api/session": {
     expect: EVERY_SIGNED_IN(200),
     check: ({ user }, result) => { assert.deepEqual(result.body, { user: { id: user!.id, name: "", email: user!.email } }); },
@@ -112,7 +123,8 @@ const MATRIX: Record<RouteKey, Row> = {
     check: ({ actor, user }, result) => {
       const roles: Partial<Record<Actor, string>> = { editor: "editor", viewer: "viewer" };
       const expected = [{ id: user!.id, role: "owner" }, ...(roles[actor] ? [{ id: LOCKER, role: roles[actor] }] : [])];
-      assert.deepEqual(result.body.lockers, expected);
+      // Compare id and role only; display fields such as ownerName (K-03) are covered in sharing tests.
+      assert.deepEqual(idAndRole(result.body.lockers), expected);
     },
   },
   "GET /api/locker": {
@@ -252,7 +264,7 @@ test("a removed member is denied on the very next request, and replaying their o
     assert.equal((await call(f, mom, `/api/locker?locker=${LOCKER}`, "PUT", { locker: emptyLocker, version })).status, 404);
     assert.equal((await call(f, mom, `/api/locker-sharing?locker=${LOCKER}`)).status, 404);
     assert.equal((await call(f, mom, `/api/locker-sharing?locker=${LOCKER}`, "DELETE", { userId: mom.id })).status, 404);
-    assert.deepEqual((await call(f, mom, "/api/lockers")).body.lockers, [{ id: mom.id, role: "owner" }]);
+    assert.deepEqual(idAndRole((await call(f, mom, "/api/lockers")).body.lockers), [{ id: mom.id, role: "owner" }]);
 
     // The used token answers "already accepted" (see PR note) but must not re-create the membership.
     const replay = await call(f, mom, "/api/locker-invites/accept", "POST", { token: invite.body.token });
@@ -359,7 +371,7 @@ test("members can leave, but a member's own agent key never reaches the shared l
  */
 function routesInHandler(source: string): Set<RouteKey> {
   const routes = new Set<RouteKey>();
-  const paths = [...source.matchAll(/path === "([^"]+)"/g)];
+  const paths = [...source.matchAll(/(?:path|pathname) === "([^"]+)"/g)];
   paths.forEach((match, i) => {
     const segment = source.slice(match.index, paths[i + 1]?.index ?? source.length);
     const methods = [...segment.matchAll(/request\.method === "([A-Z]+)"/g)].map(m => m[1]);
