@@ -125,3 +125,24 @@ test("agent tool calls that hit an unexpected failure are logged on both the UI 
   assert.deepEqual(logged.map(line => (JSON.parse(line) as { scope: string; route: string }).route), ["/api/agent", "/mcp"]);
   assert.ok(logged.every(line => /administrator command/.test(line) && !line.includes("owner-a")));
 });
+
+test("health check answers without a session and reports database reachability without details", async t => {
+  const f = await fixture();
+  try {
+    const response = await handleApi(request("/api/health"), null, () => f.store);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await response.json(), { ok: true });
+  } finally { await f.pg.close(); }
+
+  const logged: string[] = [];
+  t.mock.method(console, "error", (...args: unknown[]) => { logged.push(args.map(String).join(" ")); });
+  const failingStore = { db: { query: async () => { throw new Error("connect ECONNREFUSED 10.0.0.5:5432"); } } } as unknown as LockerStore;
+  const failed = await handleApi(request("/api/health"), null, () => failingStore);
+  assert.equal(failed.status, 503);
+  assert.equal(failed.headers.get("cache-control"), "no-store");
+  assert.equal(await failed.text(), JSON.stringify({ ok: false }));
+  assert.equal(logged.length, 1);
+  assert.deepEqual((({ scope, route }) => ({ scope, route }))(JSON.parse(logged[0]) as Record<string, unknown>), { scope: "api", route: "/api/health" });
+  assert.equal((await handleApi(request("/api/health"), null, () => { throw new Error("no database configured"); })).status, 503);
+});
