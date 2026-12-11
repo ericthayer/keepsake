@@ -6,10 +6,12 @@ import { createAgentKey, listAgentKeys, revokeAgentKey } from "./api-keys";
 import { acceptInvite, createInvite, listSharing, removeMember, revokeInvite } from "./sharing";
 import { LockerError, type LockerStore } from "./locker-store";
 import { HttpError, jsonResponse, logServerError, readJson, sameOrigin } from "./http";
+import { handleHealth } from "./health";
 
 const lockerIdSchema = z.string().min(1).max(200);
 export type Owner = { id: string; name?: string; email?: string };
 export async function handleApi(request: Request, user: Owner | null, getStore: () => LockerStore): Promise<Response> {
+  if (new URL(request.url).pathname === "/api/health") return handleHealth(request, getStore);
   if (!user) return jsonResponse({ error: "Sign in to access your locker." }, 401);
   const url = new URL(request.url), path = url.pathname;
   if (path === "/api/session" && request.method === "GET") return jsonResponse({ user: { id: user.id, name: user.name ?? "", email: user.email ?? "" } });
