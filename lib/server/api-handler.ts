@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { lockerSchema } from "../locker";
 import { AgentService } from "./agent-service";
-import { authorize, listLockers } from "./access";
+import { authorize, listLockers, recordOwnerName } from "./access";
 import { createAgentKey, listAgentKeys, revokeAgentKey } from "./api-keys";
 import { acceptInvite, createInvite, listSharing, removeMember, revokeInvite } from "./sharing";
 import { LockerError, type LockerStore } from "./locker-store";
@@ -19,12 +19,18 @@ export async function handleApi(request: Request, user: Owner | null, getStore: 
     const store = getStore();
     // ?locker=<id> selects a shared locker; omitted means the caller's own.
     const lockerId = lockerIdSchema.optional().parse(url.searchParams.get("locker") ?? undefined);
-    if (path === "/api/lockers" && request.method === "GET") return jsonResponse({ lockers: await listLockers(store.db, user.id) });
-    if (path === "/api/locker" && request.method === "GET") return jsonResponse(await store.read((await authorize(store.db, user.id, lockerId, "viewer")).lockerId));
+    if (path === "/api/lockers" && request.method === "GET") return jsonResponse({ lockers: await listLockers(store.db, user.id, user.name) });
+    if (path === "/api/locker" && request.method === "GET") {
+      const access = await authorize(store.db, user.id, lockerId, "viewer");
+      await recordOwnerName(store.db, access, user.name);
+      return jsonResponse(await store.read(access.lockerId));
+    }
     if (path === "/api/locker" && request.method === "PUT") {
       const access = await authorize(store.db, user.id, lockerId, "editor");
       const data = z.object({ locker: lockerSchema, version: z.number().int().min(0) }).strict().parse(await readJson(request));
-      return jsonResponse({ version: await store.save(access.lockerId, data.locker, data.version) });
+      const version = await store.save(access.lockerId, data.locker, data.version);
+      await recordOwnerName(store.db, access, user.name);
+      return jsonResponse({ version });
     }
     if (path === "/api/locker-sharing") {
       const access = await authorize(store.db, user.id, lockerId, "viewer");
