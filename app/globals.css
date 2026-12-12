@@ -78,3 +78,12 @@ select:not([multiple]):not([size]){-webkit-appearance:none;appearance:none;backg
 .feedback-kind legend { margin-bottom: 12px; }
 .feedback-note { margin: 20px 0 0; }
 .feedback-honeypot { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
+
+/* Sharing panel (Trusted circle, owners only); reuses records-list rows, badges, modal and segmented-choice styles. */
+.sharing-panel { margin-top: 40px; }
+.sharing-panel .section-title { flex-wrap: wrap; margin-bottom: 4px; }
+.sharing-group { margin-top: 22px; }
+.sharing-group h3 { font-size: var(--fs-sm); font-weight: 600; color: var(--text-secondary, #5f7051); margin-bottom: 10px; }
+.sharing-group .record-row { min-height: 72px; flex-wrap: wrap; }
+.sharing-group .account-hint { margin: 0; }
+.sharing-role { margin: 22px 0 0; }
