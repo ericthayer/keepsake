@@ -37,7 +37,7 @@ test("invites are email-bound, single-use and stored only as a hash", async () =
   const f = await fixture();
   try {
     const created = await invite(f, "viewer");
-    assert.ok(created.acceptUrl.startsWith("https://keepsake.example/?invite=ksi_"));
+    assert.equal(created.acceptUrl, `https://keepsake.example/invite#${created.token}`);
     assert.ok(!JSON.stringify((await f.pg.query("SELECT * FROM locker_invites")).rows).includes(created.token));
     assert.ok(!JSON.stringify((await call(f, owner, "/api/locker-sharing")).body).includes(created.token));
     assert.equal((await call(f, stranger, "/api/locker-invites/accept", "POST", { token: created.token })).status, 404);
@@ -156,5 +156,123 @@ test("the owner's name is recorded on their own read and write without changing 
     // An editor's write does not overwrite the owner's name.
     assert.equal((await call(f, mom, "/api/locker?locker=owner-a", "PUT", { locker: emptyLocker, version: 1 })).status, 200);
     assert.equal((await row()).owner_name, "Ana R.");
+  } finally { await f.pg.close(); }
+});
+
+type Pending = { id: string; lockerId: string; ownerName: string | null; role: string; expires_at: string };
+async function pending(f: Awaited<ReturnType<typeof fixture>>, user: Owner): Promise<Pending[]> {
+  const result = await call(f, user, "/api/locker-invites/pending");
+  assert.equal(result.status, 200);
+  return result.body.invites as Pending[];
+}
+
+test("pending invites list only the caller's unexpired, unused invites, without tokens", async () => {
+  const f = await fixture();
+  try {
+    await call(f, { ...owner, name: "Ana Rivera" }, "/api/locker");
+    const live = await invite(f, "editor");
+    const revoked = await invite(f, "viewer");
+    await call(f, owner, "/api/locker-sharing", "DELETE", { inviteId: revoked.id });
+    const expired = await invite(f, "viewer");
+    await f.pg.query("UPDATE locker_invites SET expires_at = '2000-01-01T00:00:00.000Z' WHERE id = $1", [expired.id]);
+    await invite(f, "viewer", "someone-else@example.com");
+    // An invite addressed to the owner's own locker never shows up for the owner.
+    await f.pg.query("INSERT INTO locker_invites (id, locker_id, email, role, token_hash, invited_by, created_at, expires_at) VALUES ('3f1d2c6e-0000-4000-8000-000000000001', 'owner-a', 'owner@example.com', 'viewer', 'h', 'owner-a', '2026-01-01T00:00:00.000Z', '2999-01-01T00:00:00.000Z')");
+
+    const result = await call(f, mom, "/api/locker-invites/pending");
+    assert.equal(result.status, 200);
+    assert.ok(!JSON.stringify(result.body).includes("ksi_") && !JSON.stringify(result.body).includes("token"));
+    const list = result.body.invites as Pending[];
+    assert.deepEqual(list.map(({ id, lockerId, ownerName, role }) => ({ id, lockerId, ownerName, role })), [{ id: live.id, lockerId: "owner-a", ownerName: "Ana Rivera", role: "editor" }]);
+    assert.deepEqual(Object.keys(list[0]).sort(), ["expires_at", "id", "lockerId", "ownerName", "role"]);
+    assert.deepEqual(await pending(f, owner), []);
+    assert.deepEqual(await pending(f, stranger), []);
+    assert.deepEqual(await pending(f, { id: "no-email" }), []);
+
+    // Once accepted, it is no longer pending.
+    await call(f, mom, "/api/locker-invites/accept", "POST", { token: live.token });
+    assert.deepEqual(await pending(f, mom), []);
+  } finally { await f.pg.close(); }
+});
+
+test("accepting a pending invite by id requires the caller's email", async () => {
+  const f = await fixture();
+  try {
+    const created = await invite(f, "viewer");
+    assert.equal((await call(f, stranger, "/api/locker-invites/accept-pending", "POST", { inviteId: created.id })).status, 404);
+    assert.equal((await call(f, { id: "no-email" }, "/api/locker-invites/accept-pending", "POST", { inviteId: created.id })).status, 404);
+    assert.equal((await call(f, mom, "/api/locker-invites/accept-pending", "POST", { inviteId: "not-a-uuid" })).status, 400);
+    assert.equal((await call(f, mom, "/api/locker-invites/accept-pending", "POST", { inviteId: "3f1d2c6e-0000-4000-8000-000000000009" })).status, 404);
+    assert.equal((await call(f, stranger, "/api/locker?locker=owner-a")).status, 404);
+
+    const accepted = await call(f, mom, "/api/locker-invites/accept-pending", "POST", { inviteId: created.id });
+    assert.equal(accepted.status, 200);
+    assert.deepEqual(accepted.body, { lockerId: "owner-a", role: "viewer", alreadyAccepted: false });
+    assert.equal((await call(f, mom, "/api/locker?locker=owner-a")).status, 200);
+    assert.equal((await call(f, mom, "/api/locker-invites/accept-pending", "POST", { inviteId: created.id })).body.alreadyAccepted, true);
+
+    const late = await invite(f, "editor", "dad@example.com");
+    await f.pg.query("UPDATE locker_invites SET expires_at = '2000-01-01T00:00:00.000Z' WHERE id = $1", [late.id]);
+    const dad: Owner = { id: "member-d", email: "dad@example.com" };
+    const expired = await call(f, dad, "/api/locker-invites/accept-pending", "POST", { inviteId: late.id });
+    assert.equal(expired.status, 410);
+    assert.equal(expired.body.code, "INVITE_EXPIRED");
+  } finally { await f.pg.close(); }
+});
+
+test("accepting never lowers an existing member's role", async () => {
+  const f = await fixture();
+  try {
+    await call(f, mom, "/api/locker-invites/accept", "POST", { token: (await invite(f, "editor")).token });
+    const byToken = await call(f, mom, "/api/locker-invites/accept", "POST", { token: (await invite(f, "viewer")).token });
+    assert.deepEqual(byToken.body, { lockerId: "owner-a", role: "editor", alreadyAccepted: false });
+    const byId = await call(f, mom, "/api/locker-invites/accept-pending", "POST", { inviteId: (await invite(f, "viewer")).id });
+    assert.equal(byId.body.role, "editor");
+    const members = (await call(f, owner, "/api/locker-sharing")).body.members as Array<{ user_id: string; role: string }>;
+    assert.deepEqual(members.map(({ user_id, role }) => ({ user_id, role })), [{ user_id: "member-b", role: "editor" }]);
+    // A viewer invite that would not raise the role is not offered in the banner, but an upgrade is.
+    await invite(f, "viewer");
+    assert.deepEqual(await pending(f, mom), []);
+
+    const dad: Owner = { id: "member-d", email: "dad@example.com" };
+    await call(f, dad, "/api/locker-invites/accept", "POST", { token: (await invite(f, "viewer", "dad@example.com")).token });
+    const upgrade = await invite(f, "editor", "dad@example.com");
+    assert.deepEqual((await pending(f, dad)).map(p => p.id), [upgrade.id]);
+    assert.equal((await call(f, dad, "/api/locker-invites/accept-pending", "POST", { inviteId: upgrade.id })).body.role, "editor");
+  } finally { await f.pg.close(); }
+});
+
+test("removing a member revokes their other pending invites and kills their used token", async () => {
+  const f = await fixture();
+  try {
+    const first = await invite(f, "editor");
+    await call(f, mom, "/api/locker-invites/accept", "POST", { token: first.token });
+    const spareToken = await invite(f, "viewer", "MOM@example.com");
+    const spareId = await invite(f, "editor");
+    const dadInvite = await invite(f, "viewer", "dad@example.com");
+    assert.equal((await call(f, owner, "/api/locker-sharing", "DELETE", { userId: "member-b" })).status, 200);
+
+    assert.deepEqual(await pending(f, mom), []);
+    assert.equal((await call(f, mom, "/api/locker-invites/accept", "POST", { token: spareToken.token })).status, 404);
+    assert.equal((await call(f, mom, "/api/locker-invites/accept-pending", "POST", { inviteId: spareId.id })).status, 404);
+    const replay = await call(f, mom, "/api/locker-invites/accept", "POST", { token: first.token });
+    assert.equal(replay.status, 404);
+    assert.equal(replay.body.code, "NOT_FOUND");
+    assert.equal((await call(f, mom, "/api/locker?locker=owner-a")).status, 404);
+    // Other people's invites are untouched, and the owner can invite the removed member again.
+    const invites = (await call(f, owner, "/api/locker-sharing")).body.invites as Array<{ id: string }>;
+    assert.deepEqual(invites.map(i => i.id), [dadInvite.id]);
+    const again = await invite(f, "viewer");
+    assert.equal((await call(f, mom, "/api/locker-invites/accept", "POST", { token: again.token })).status, 200);
+  } finally { await f.pg.close(); }
+});
+
+test("a member who leaves also loses their other pending invites", async () => {
+  const f = await fixture();
+  try {
+    await call(f, mom, "/api/locker-invites/accept", "POST", { token: (await invite(f, "viewer")).token });
+    const upgrade = await invite(f, "editor");
+    assert.equal((await call(f, mom, "/api/locker-sharing?locker=owner-a", "DELETE", { userId: "member-b" })).status, 200);
+    assert.equal((await call(f, mom, "/api/locker-invites/accept", "POST", { token: upgrade.token })).status, 404);
   } finally { await f.pg.close(); }
 });

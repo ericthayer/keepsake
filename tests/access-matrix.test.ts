@@ -172,7 +172,38 @@ const MATRIX: Record<RouteKey, Row> = {
     },
     check: async ({ f, actor, user }, result) => {
       if (actor === "owner") assert.equal(result.body.code, "OWN_LOCKER");
-      if (result.status === 200) assert.equal(await memberRole(f, user!.id), "viewer");
+      // Accepting never lowers a role: the editor stays an editor.
+      if (result.status === 200) assert.equal(await memberRole(f, user!.id), actor === "editor" ? "editor" : "viewer");
+    },
+  },
+  "GET /api/locker-invites/pending": {
+    // Pending invites are addressed by email, never by ?locker: each actor sees only invites to their own email.
+    // The seed leaves one pending invite, for PENDING_EMAIL, which no actor has; tokens never appear.
+    expect: EVERY_SIGNED_IN(200),
+    build: async ({ f, actor, user }) => {
+      if (actor === "stranger") await createInvite(f.store, { lockerId: LOCKER, userId: LOCKER, role: "owner" }, user!.email!, "editor");
+      return SCOPED;
+    },
+    check: ({ actor }, result) => {
+      const invites = result.body.invites as { lockerId: string; role: string }[];
+      assert.deepEqual(invites.map(({ lockerId, role }) => ({ lockerId, role })), actor === "stranger" ? [{ lockerId: LOCKER, role: "editor" }] : []);
+      assert.ok(!/token|ksi_/.test(result.text), "pending invites must never include a token or its hash");
+    },
+  },
+  "POST /api/locker-invites/accept-pending": {
+    // Like the token route: each actor presents the id of a fresh viewer invite to their own email.
+    // Ids of invites addressed to someone else are refused (404) in tests/sharing.test.ts.
+    expect: { owner: 400, editor: 200, viewer: 200, removed: 200, stranger: 200, anonymous: 401 },
+    build: async ({ f, user, seed }) => {
+      if (!user) return { body: { inviteId: seed.pendingInviteId } };
+      const invite = await createInvite(f.store, { lockerId: LOCKER, userId: LOCKER, role: "owner" }, user.email!, "viewer");
+      return { body: { inviteId: invite.id } };
+    },
+    check: async ({ f, actor, user }, result) => {
+      if (actor === "owner") assert.equal(result.body.code, "OWN_LOCKER");
+      // Accepting never lowers a role: the editor stays an editor.
+      if (result.status === 200) assert.equal(await memberRole(f, user!.id), actor === "editor" ? "editor" : "viewer");
+      if (result.status === 200) assert.equal(result.body.role, actor === "editor" ? "editor" : "viewer");
     },
   },
   "POST /api/agent": {
@@ -266,9 +297,9 @@ test("a removed member is denied on the very next request, and replaying their o
     assert.equal((await call(f, mom, `/api/locker-sharing?locker=${LOCKER}`, "DELETE", { userId: mom.id })).status, 404);
     assert.deepEqual(idAndRole((await call(f, mom, "/api/lockers")).body.lockers), [{ id: mom.id, role: "owner" }]);
 
-    // The used token answers "already accepted" (see PR note) but must not re-create the membership.
+    // The used token is dead after removal: it answers 404 and does not re-create the membership.
     const replay = await call(f, mom, "/api/locker-invites/accept", "POST", { token: invite.body.token });
-    assert.equal(replay.status, 200);
+    assert.equal(replay.status, 404);
     assert.equal(await memberRole(f, mom.id), undefined);
     assert.equal((await call(f, mom, `/api/locker?locker=${LOCKER}`)).status, 404);
     assert.equal((await f.store.read(LOCKER)).locker?.message, NOTE);
